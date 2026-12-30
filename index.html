@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CertChain</title>
+<style>
+  body{font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;max-width:720px;margin:auto;padding:16px}
+  input,button{font:inherit;padding:10px;border-radius:8px;border:1px solid #334155;margin:4px 0}
+  input{background:#1e293b;color:inherit;width:100%;box-sizing:border-box}
+  button{background:#38bdf8;color:#0f172a;cursor:pointer;font-weight:600}
+  .block{background:#1e293b;border-radius:10px;padding:12px;margin:10px 0;overflow-wrap:anywhere;border-left:4px solid #22c55e}
+  .bad{border-left-color:#ef4444}
+  small{color:#94a3b8}
+</style>
+</head>
+<body>
+<h1>CertChain</h1>
+<p><small>Demo blockchain. Data stays only in this browser.</small></p>
+
+<form id="form">
+  <input id="student" placeholder="Student name" required>
+  <input id="course" placeholder="Course" required>
+  <input id="certId" placeholder="Certificate ID" required>
+  <button>Mine &amp; add</button>
+</form>
+
+<input id="search" placeholder="Certificate ID to verify">
+<button id="verify">Verify</button>
+<input id="saved" placeholder="Optional: hash you saved earlier">
+<button id="check">Check chain</button>
+<button id="tamper">Tamper with block 1</button>
+<button id="reset">Reset</button>
+<p id="status" role="status"></p>
+<div id="chain"></div>
+
+<script>
+const KEY = "certchain", DIFFICULTY = 3, $ = id => document.getElementById(id);
+let chain = [], busy = false;
+
+async function hashOf(b) {
+  const text = JSON.stringify([b.index, b.time, b.student, b.course, b.certId, b.prev, b.nonce]);
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map(x => x.toString(16).padStart(2, "0")).join("");
+}
+
+async function mine(data, prev, index, time = Date.now()) {
+  const b = { index, time, ...data, prev, nonce: 0 };
+  while (!(b.hash = await hashOf(b)).startsWith("0".repeat(DIFFICULTY))) b.nonce++;
+  return b;
+}
+
+const genesis = () => mine({ student: "Genesis", course: "-", certId: "-" }, "0", 0, 0);
+
+async function firstBadBlock() {
+  const g = await genesis();
+  for (let i = 0; i < chain.length; i++) {
+    const b = chain[i];
+    if (b.index !== i || b.hash !== await hashOf(b) || !b.hash.startsWith("0".repeat(DIFFICULTY))
+        || (i ? b.prev !== chain[i - 1].hash : b.hash !== g.hash)) return i;
+  }
+  return -1;
+}
+
+async function render(message) {
+  const bad = await firstBadBlock();
+  $("chain").replaceChildren(...chain.map((b, i) => {
+    const d = document.createElement("div");
+    d.className = "block" + (bad >= 0 && i >= bad ? " bad" : "");
+    for (const line of [`#${b.index}  ${b.student} | ${b.course} | ${b.certId}`,
+                        `hash: ${b.hash}`, `prev: ${b.prev}`, `nonce: ${b.nonce}`]) {
+      const p = document.createElement("div");
+      p.textContent = line;
+      d.append(p);
+    }
+    return d;
+  }));
+  $("status").textContent = message ?? (bad < 0 ? "Chain is valid" : `Chain broken at block ${bad}`);
+}
+
+const save = () => { try { localStorage.setItem(KEY, JSON.stringify(chain)); } catch {} };
+
+$("form").onsubmit = async e => {
+  e.preventDefault();
+  if (busy) return;
+  const data = { student: $("student").value.trim(), course: $("course").value.trim(), certId: $("certId").value.trim() };
+  if (!data.student || !data.course || !data.certId) return render("All fields are required");
+  if (await firstBadBlock() >= 0) return render("Chain is broken. Reset before adding.");
+  if (chain.slice(1).some(b => b.certId === data.certId)) return render("Certificate ID already exists");
+  busy = true;
+  $("status").textContent = "Mining...";
+  chain.push(await mine(data, chain.at(-1).hash, chain.length));
+  save();
+  busy = false;
+  e.target.reset();
+  render("Added. Save this hash: " + chain.at(-1).hash);
+};
+
+$("verify").onclick = async () => {
+  if (await firstBadBlock() >= 0) return render("Cannot verify: chain is broken");
+  const b = chain.slice(1).find(b => b.certId === $("search").value.trim());
+  render(b ? `Found: ${b.student}, ${b.course}` : "Not found");
+};
+
+$("check").onclick = async () => {
+  const saved = $("saved").value.trim();
+  if (await firstBadBlock() < 0 && saved && !chain.some(b => b.hash === saved))
+    return render("History was rewritten: saved hash not found");
+  render();
+};
+
+// Changes memory only, so reloading the page restores the saved chain.
+$("tamper").onclick = () => {
+  if (chain.length < 2) return render("Add a certificate first");
+  chain[1].course = "FAKE";
+  render();
+};
+
+$("reset").onclick = async () => {
+  if (busy || !confirm("Delete all certificates?")) return;
+  chain = [await genesis()];
+  save();
+  render();
+};
+
+(async () => {
+  try { chain = JSON.parse(localStorage.getItem(KEY)) || []; } catch {}
+  if (!chain.length) chain = [await genesis()];
+  render();
+})();
+</script>
+</body>
+</html>
